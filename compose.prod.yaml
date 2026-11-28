@@ -1,3 +1,11 @@
+# Docker keeps every log line forever unless told otherwise. Each
+# container keeps at most 3 files of 10 MB, then drops the oldest.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   app:
     # Set by the deploy to the exact commit being shipped, so a deploy
@@ -8,6 +16,7 @@ services:
     env_file:
       - .env
     restart: unless-stopped
+    logging: *logging
 
     ports:
       - "9101:9101"
@@ -35,6 +44,7 @@ services:
       - /var/www/certbot:/var/www/certbot:ro
       - /etc/letsencrypt:/etc/letsencrypt:ro
     restart: unless-stopped
+    logging: *logging
 
     depends_on:
       app:

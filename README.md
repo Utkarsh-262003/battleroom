@@ -352,7 +352,7 @@ If the monitoring box itself goes down, none of this can fire. The uptime check 
 | Gemini is busy | The request is retried twice with backoff. If it still fails, players are told and the host can try again. `QuestionGenerationFailing` fires if it keeps happening. |
 | A box dies | `terraform apply -replace=...`, then re-run the pipeline. The Elastic IP keeps DNS working and Ansible rebuilds everything, including the certificate. |
 | The monitoring box dies | Prometheus cannot alert, but the uptime check in GitHub Actions posts to Discord within about 15 minutes. |
-| The disk fills up | Old images are pruned on every deploy. If it still passes 85%, `DiskAlmostFull` fires. |
+| The disk fills up | Old images are pruned on every deploy. Container logs are capped at 30 MB each, and Prometheus keeps at most 1 GB. If it still passes 85%, `DiskAlmostFull` fires. |
 | Memory runs low | The swap file absorbs short spikes. `MemoryAlmostFull` fires at 90%. |
 | MongoDB goes down | `/healthz` returns `503`, so `EndpointDown` fires within about 2 minutes. |
 | A certificate stops renewing | certbot renews at 30 days left. If that fails, `CertificateExpiringSoon` fires at 14 days. |
