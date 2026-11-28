@@ -8,6 +8,10 @@ on:
   schedule:
     # Every 15 minutes, off the hour, when GitHub's schedulers are busiest.
     - cron: "7,22,37,52 * * * *"
+    # Keep-alive: GitHub switches scheduled workflows off after 60 days
+    # with no repo activity. Once a month, this run turns the workflow
+    # back on through the API, which restarts that 60-day clock.
+    - cron: "13 3 1 * *"
   workflow_dispatch:
 
 permissions:
@@ -72,3 +76,18 @@ jobs:
 
           jq -n --arg content "$message" '{content: $content}' \
             | curl --fail --silent --show-error -H 'Content-Type: application/json' -d @- "$DISCORD_WEBHOOK_URL"
+
+  # Runs only on the monthly keep-alive schedule. Only this job gets
+  # actions: write; the check job keeps read-only access.
+  keepalive:
+    if: github.event.schedule == '13 3 1 * *'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+
+    steps:
+      - name: Keep this workflow enabled
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/uptime.yml/enable"
