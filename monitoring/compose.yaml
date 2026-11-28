@@ -1,9 +1,27 @@
+# Docker keeps every log line forever unless told otherwise. Each
+# container keeps at most 3 files of 10 MB, then drops the oldest.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   prometheus:
     image: prom/prometheus:v3.14.0
+    # The first two flags are the image's own defaults, repeated because
+    # setting command replaces them. Data is kept 15 days (the default)
+    # or until it reaches 1 GB, whichever comes first, so it can never
+    # fill the disk.
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+      - --storage.tsdb.retention.size=1GB
     ports:
       - "127.0.0.1:9090:9090"
     restart: unless-stopped
+    logging: *logging
     volumes:
       - ./prometheus:/etc/prometheus:ro
       - prometheus-data:/prometheus
@@ -11,6 +29,7 @@ services:
   alertmanager:
     image: prom/alertmanager:v0.28.1
     restart: unless-stopped
+    logging: *logging
     volumes:
       - ./alertmanager:/etc/alertmanager:ro
       - alertmanager-data:/alertmanager
@@ -20,6 +39,7 @@ services:
     ports:
       - "127.0.0.1:3000:3000"
     restart: unless-stopped
+    logging: *logging
     env_file:
       - .env
     volumes:
@@ -30,6 +50,7 @@ services:
   blackbox:
     image: prom/blackbox-exporter:v0.28.0
     restart: unless-stopped
+    logging: *logging
     command:
       - --config.file=/etc/blackbox/blackbox.yml
     volumes:
@@ -41,6 +62,7 @@ services:
       - "80:80"
       - "443:443"
     restart: unless-stopped
+    logging: *logging
     depends_on:
       - grafana
       - prometheus
