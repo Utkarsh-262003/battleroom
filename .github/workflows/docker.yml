@@ -71,8 +71,42 @@ jobs:
           terraform init -backend=false -input=false
           terraform validate
 
+  secret-scan:
+    if: github.event_name != 'workflow_dispatch' || inputs.image_tag == ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      # The default checkout is only the newest commit. A secret deleted
+      # in a later commit is still in the old ones, so fetch them all.
+      - name: Checkout full history
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      # The checksum is pinned here, not downloaded next to the file, so
+      # a swapped release cannot pass. Update both lines together.
+      - name: Install Betterleaks
+        env:
+          VERSION: "2.0.3"
+          SHA256: 08300905d9c526a19712779ba05084a734ed9fdcc633da72a8ec4a708a6ba2ac
+        run: |
+          cd "$RUNNER_TEMP"
+          curl --fail --silent --show-error --location --retry 3 -o betterleaks.tar.gz \
+            "https://github.com/betterleaks/betterleaks/releases/download/v${VERSION}/betterleaks_${VERSION}_linux_x64.tar.gz"
+          echo "$SHA256  betterleaks.tar.gz" | sha256sum --check
+          tar -xzf betterleaks.tar.gz betterleaks
+
+      # HEAD only: a leak on some other branch should not block a deploy.
+      # --redact matters because this repo's logs are public.
+      - name: Scan for secrets
+        run: |
+          "$RUNNER_TEMP/betterleaks" config check betterleaks.toml
+          "$RUNNER_TEMP/betterleaks" git . --config betterleaks.toml \
+            --revision HEAD --include merges --redact --no-banner
+
   docker:
-    needs: [test, infra-lint]
+    needs: [test, infra-lint, secret-scan]
     if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.image_tag == '')
     runs-on: ubuntu-latest
     timeout-minutes: 20
