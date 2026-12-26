@@ -1,0 +1,89 @@
+title = "BattleRoom secret scan"
+description = "Betterleaks defaults, plus three rules they miss, minus known noise."
+minVersion = "2.0.3"
+
+# Betterleaks does not load this file by itself. Always pass it:
+#   betterleaks git . --config betterleaks.toml --redact
+
+# WHAT TO IGNORE
+# If this is true for a finding, the finding is dropped.
+filter = '''
+// 1. Made-up passwords in tests. Only the password-guessing rule is relaxed,
+//    and only for readable text: a random-looking password in test/ is still
+//    reported, and so is any real AWS, MongoDB or other known key.
+(
+  finding.rule_id == "generic-password"
+  && matchesAny(attributes["path"], [`^test/`])
+  && (entropy(finding.secret) < 3.0 || failsTokenEfficiency(finding.secret))
+)
+// 2. Two login tokens committed in test.html in June 2026. They expired on
+//    10 June 2026. Listed as SHA-256 hashes, so they are not repeated here.
+|| crypto.sha256(finding.secret) in [
+  "28720758be0b8e78827c088fb5b895c4e97b90dea8f49ce13f70cfc172c567d4",
+  "31e45e55b35491f4eadf554d225645a6fa8f2e0ce51090e17884e9927c636a9e",
+]
+'''
+
+# Keep all the built-in rules. Everything below adds to them.
+[extend]
+useDefault = true
+
+# EXTRA RULES
+
+# A real .env file should never be in git, whatever is inside it.
+[[rules]]
+id = "committed-env-file"
+description = "A real .env file is in git. Remove it, add it to .gitignore and replace every secret in it."
+path = '''(?:^|/)\.env(?:\.[A-Za-z0-9_-]+)*$'''
+confidence = "high"
+filter = '''
+matchesAny(attributes["path"], [`(?i)\.(?:example|sample|template|dist)$`])
+'''
+
+# Terraform state stores passwords and keys in plain text.
+[[rules]]
+id = "committed-terraform-state"
+description = "Terraform state is in git. It can hold passwords and keys in plain text."
+path = '''\.tfstate(?:\.[A-Za-z0-9_.-]+)?$'''
+confidence = "high"
+
+# The built-in rule only accepts letters, digits and a few signs, so it misses
+# secrets with characters like % ! # or &.
+[[rules]]
+id = "app-secret-with-symbols"
+description = "A hardcoded signing or app secret, such as JWT_SECRET."
+regex = '''(?i)\b[a-z0-9_]*(?:jwt|session|cookie|auth|app|token|client|signing|webhook)_?(?:secret|key)(?:_key)?\b["']?[ \t]*[:=][ \t]*(?:"([^"\r\n]{12,200})"|'([^'\r\n]{12,200})'|([^\s"'`]{12,200}))'''
+keywords = ["secret", "_key"]
+specificity = -90
+confidence = "medium"
+filter = '''
+matchesAny(finding.secret, [
+  `^\$`, `^<`, `^\{\{`,
+  `(?i)^(?:process\.env|import\.meta|os\.|env\.|secrets\.|config\.|settings\.)`,
+  `(?i)(?:change|replace|your)[_-]?(?:me|this|secret|key)`,
+  `^[A-Za-z_$][\w$]*(?:\.[\w$]+)*\(`
+])
+|| entropy(finding.secret) < 3.3
+|| failsTokenEfficiency(finding.secret)
+'''
+
+[[rules.tests]]
+name = "secret with symbols in yaml"
+input = "JWT_SECRET: aB3dE5%fG7hI9jK!1mN2pQ&r4sT"
+attributes = { path = "compose.prod.yaml" }
+expect = [{ secret = "aB3dE5%fG7hI9jK!1mN2pQ&r4sT" }]
+
+[[rules.tests]]
+name = "read from the environment"
+input = "const JWT_SECRET = process.env.JWT_SECRET"
+expect = []
+
+[[rules.tests]]
+name = "filled in by Compose"
+input = "JWT_SECRET: ${JWT_SECRET:?set it in .env}"
+expect = []
+
+[[rules.tests]]
+name = "placeholder"
+input = "JWT_SECRET=change_me_to_a_long_random_string"
+expect = []

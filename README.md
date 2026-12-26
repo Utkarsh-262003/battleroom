@@ -215,8 +215,10 @@ Renewals run in the background. A deploy hook reloads nginx after each renewal s
 flowchart LR
     Push[git push to main] --> Test[Lint + tests]
     Push --> Infra[Ansible + Terraform checks]
+    Push --> Secrets[Secret scan]
     Test --> Build[Build image]
     Infra --> Build
+    Secrets --> Build
     Build --> Hub[Push to Docker Hub<br/>latest + SHA]
     Hub --> Deploy[Ansible deploys<br/>that SHA to both boxes]
     Deploy --> Smoke[Smoke tests<br/>app version + monitoring]
@@ -226,10 +228,11 @@ GitHub Actions, in `.github/workflows/docker.yml`:
 
 1. **`test`:** ESLint, then the test suite (below). Also runs on pull requests.
 2. **`infra-lint`:** `ansible-lint`, `terraform fmt -check` and `terraform validate`. Also runs on pull requests.
-3. **`docker`** (waits for both): builds the image with layer caching and pushes it to Docker Hub.
-4. **`deploy`** (waits for `docker`): installs the pinned `ansible-core`, writes the SSH key and environment file from secrets, runs the playbook against both boxes with `IMAGE_TAG` set to the commit SHA, then runs the smoke tests.
+3. **`secret-scan`:** Betterleaks checks every commit in the history for passwords, keys and tokens. Also runs on pull requests.
+4. **`docker`** (waits for all three): builds the image with layer caching and pushes it to Docker Hub.
+5. **`deploy`** (waits for `docker`): installs the pinned `ansible-core`, writes the SSH key and environment file from secrets, runs the playbook against both boxes with `IMAGE_TAG` set to the commit SHA, then runs the smoke tests.
 
-Nothing is built or deployed unless the tests pass.
+Nothing is built or deployed unless the tests pass and the secret scan is clean.
 
 **Smoke tests.** The app's `/healthz` must say `ok` and report the SHA that was just deployed. For the monitoring box, Grafana, Prometheus and Alertmanager must all answer. A green run means the new version is actually live.
 
@@ -249,6 +252,8 @@ Nothing is built or deployed unless the tests pass.
 - signup rules and login rate limits.
 
 Secrets are stored as GitHub Actions secrets and never committed: Docker Hub credentials, the SSH key, the app's environment file, the Grafana admin password, and the Discord webhook. They are passed to steps as environment variables and written with `printf`, so special characters inside them are never interpreted by the shell.
+
+**If the secret scan fails.** Treat the secret as leaked and replace it first: this repo is public, so deleting the line is not enough. Then remove it from the code. It stays in the git history, so the scan keeps failing until the old value's SHA-256 hash is added to the list in `betterleaks.toml`. Only add a hash once the secret no longer works, or if it was never real.
 
 **Uptime check.** A second workflow, `.github/workflows/uptime.yml`, runs every 15 minutes from GitHub's servers, outside AWS. It checks the game, Grafana, Prometheus and Alertmanager, with about two minutes of retries each so a deploy does not count as an outage. It posts to Discord once when something breaks and once when it recovers. This is what notices if the monitoring box itself dies.
 
@@ -317,6 +322,7 @@ If the monitoring box itself goes down, none of this can fire. The uptime check 
 - Both instances are configured to require IMDSv2 (applied on the next `terraform apply`).
 - SSH is key-only. Once `ansible/known_hosts` is committed, the pipeline refuses to connect to a server whose identity changed (see [Known issues](#known-issues-and-next-steps)).
 - All secrets come from GitHub Actions secrets. On the servers, the `.env` files are readable by root only, and the Alertmanager config (which holds the Discord webhook) only by the user Alertmanager runs as.
+- Every push and pull request is scanned for committed secrets, across the full git history, before an image can be built.
 - The Grafana admin password is set from a secret; the default `admin/admin` does not work.
 
 **Application**
@@ -374,6 +380,7 @@ If the monitoring box itself goes down, none of this can fire. The uptime check 
 - **GitHub Actions instead of Jenkins**, to avoid running and securing another server for CI.
 - **Deploy by commit SHA, not `latest`**, so a deploy runs exactly what was built and tested, and rollback is just another deploy.
 - **Health checks from outside as well as inside**, because the app's own metrics stay green when nginx, DNS, MongoDB or a certificate is the problem, and nothing inside AWS can report the monitoring box's own death.
+- **Secret scan as a gate before the build**, so a commit with a leaked key never ships. The gate catches a leak, it does not prevent one: this repo is public, so a pushed key is already out. Running the scan before pushing is what prevents it. The scan does not test whether a found key still works, since that would send the key to an outside service.
 - **Tests against the real app process**, with only Gemini faked, so they exercise the same code, sockets and database queries as production.
 
 ---
@@ -411,6 +418,7 @@ If the monitoring box itself goes down, none of this can fire. The uptime check 
 ├── routes/  models/  middleware/
 ├── public/                          # index.html and the browser script
 ├── test/                            # End-to-end and unit tests
+├── betterleaks.toml                 # Secret scan rules and exceptions
 └── Dockerfile
 ```
 
@@ -449,6 +457,9 @@ To check your changes the same way CI does:
 ```bash
 npm run lint
 npm test         # starts the real app against an in-memory MongoDB; no .env needed
+
+# needs Betterleaks 2.0.3 or newer; run it before pushing
+betterleaks git . --config betterleaks.toml --redact
 ```
 
 The first `npm test` downloads a MongoDB binary, so it takes a little longer.
